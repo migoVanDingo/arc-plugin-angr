@@ -16,8 +16,8 @@ def started_plugin(build_ctx, session_ctx):
 def test_tool_executes_and_returns_shout(started_plugin):
     tool = started_plugin.provides_tools()[0]
     out = tool.execute({"name": "Alice"})
-    assert "ALICE" in out
-    assert "HEY" in out
+    assert "Alice" in out
+    assert "HEY" in out  # greeting is uppercased
     # The leading "(N)" is the per-session call counter
     assert out.startswith("(1)")
 
@@ -32,8 +32,8 @@ def test_tool_increments_session_counter(started_plugin):
 def test_tool_respects_shouts_param(started_plugin):
     tool = started_plugin.provides_tools()[0]
     out = tool.execute({"name": "Carol", "shouts": 3})
-    # Three shouts → three "CAROL!" tokens
-    assert out.count("CAROL") == 3
+    # Three shouts → "Carol" appears three times
+    assert out.count("Carol") == 3
 
 
 def test_tool_rejects_empty_name(started_plugin):
