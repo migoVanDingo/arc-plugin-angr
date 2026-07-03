@@ -1,62 +1,81 @@
+"""Tools against a FakeEngine: formatting, arg passing, events, error mapping."""
 from __future__ import annotations
 
 import pytest
 
-from arc.plugin_api import ToolError
-from arc_plugin_example.plugin import build
+from arc_plugin_angr.engine import EngineUnavailable
+from arc_plugin_angr.tools import ToolContext
+from arc_plugin_angr.tools._base import ToolError
+from arc_plugin_angr.tools.analysis import AngrDescribe, AngrReachable, AngrSolve
 
 
-@pytest.fixture
-def started_plugin(build_ctx, session_ctx):
-    plugin = build({"greeting": "hey", "max_shouts": 3}, build_ctx)
-    plugin.on_session_start(session_ctx)
-    return plugin
+def ctx(fake_engine, bus=None):
+    c = ToolContext(engine=fake_engine)
+    if bus is not None:
+        c.bind_bus(bus)
+    return c
 
 
-def test_tool_executes_and_returns_shout(started_plugin):
-    tool = started_plugin.provides_tools()[0]
-    out = tool.execute({"name": "Alice"})
-    assert "Alice" in out
-    assert "HEY" in out  # greeting is uppercased
-    # The leading "(N)" is the per-session call counter
-    assert out.startswith("(1)")
+def test_describe_formats(fake_engine):
+    fake_engine.describe_result = {
+        "arch": "AMD64", "bits": 64, "endness": "LE", "entry": "0x100000630",
+        "base_addr": "0x100000000", "pic": True, "linked": "dynamic",
+        "has_main": False, "input_imports": ["scanf", "fgets"], "import_count": 12,
+    }
+    out = AngrDescribe(ctx(fake_engine)).execute({"binary": "/bin/x", "base_addr": "0x100000000"})
+    assert "AMD64" in out and "0x100000000" in out and "scanf" in out
+    assert fake_engine.describe_calls[-1] == ("/bin/x", "0x100000000")
 
 
-def test_tool_increments_session_counter(started_plugin):
-    tool = started_plugin.provides_tools()[0]
-    a = tool.execute({"name": "Alice"})
-    b = tool.execute({"name": "Bob"})
-    assert a.startswith("(1)") and b.startswith("(2)")
+def test_describe_requires_binary(fake_engine):
+    with pytest.raises(ToolError):
+        AngrDescribe(ctx(fake_engine)).execute({})
 
 
-def test_tool_respects_shouts_param(started_plugin):
-    tool = started_plugin.provides_tools()[0]
-    out = tool.execute({"name": "Carol", "shouts": 3})
-    # Three shouts → "Carol" appears three times
-    assert out.count("Carol") == 3
+def test_solve_reached_formats_input(fake_engine, bus):
+    fake_engine.solve_result = {
+        "reached": True,
+        "input": {"source": "argv", "bytes_len": 5, "hex": "6162636465", "ascii": "abcde"},
+        "stdout": "win\n",
+        "found_address": "0x401000",
+        "stats": {"steps": 12, "seconds": 0.4},
+    }
+    out = AngrSolve(ctx(fake_engine, bus)).execute(
+        {"binary": "b", "find": "0x401000", "input": {"source": "argv", "length": 5}}
+    )
+    assert "REACHED" in out and "abcde" in out and "6162636465" in out
+    assert "angr.solved" in bus.types()
+    # the request reached the engine with the right source
+    assert fake_engine.solve_calls[-1].input.source == "argv"
 
 
-def test_tool_rejects_empty_name(started_plugin):
-    tool = started_plugin.provides_tools()[0]
-    with pytest.raises(ToolError, match="non-empty"):
-        tool.execute({"name": ""})
+def test_solve_not_reached_formats_reason(fake_engine):
+    fake_engine.solve_result = {
+        "reached": False, "reason": "timeout",
+        "stats": {"steps": 99, "active": 40, "deadended": 3, "seconds": 60.0},
+    }
+    out = AngrSolve(ctx(fake_engine)).execute({"binary": "b", "find": "0x1"})
+    assert "NOT reached" in out and "timeout" in out
 
 
-def test_tool_rejects_out_of_range_shouts(started_plugin):
-    tool = started_plugin.provides_tools()[0]
-    with pytest.raises(ToolError, match="must be between"):
-        tool.execute({"name": "Dan", "shouts": 99})
+def test_solve_bad_spec_becomes_tool_error(fake_engine):
+    with pytest.raises(ToolError):
+        AngrSolve(ctx(fake_engine)).execute({"binary": "b"})  # missing find
 
 
-def test_tool_emits_invoked_event(started_plugin, build_ctx):
-    tool = started_plugin.provides_tools()[0]
-    tool.execute({"name": "Eve", "shouts": 2})
-    types = build_ctx.bus.types()
-    assert "example_shout.invoked" in types
+def test_engine_unavailable_becomes_tool_error(fake_engine):
+    fake_engine.raise_exc = EngineUnavailable("angr is not installed")
+    with pytest.raises(ToolError) as ei:
+        AngrDescribe(ctx(fake_engine)).execute({"binary": "b"})
+    assert "not installed" in str(ei.value)
 
 
-def test_input_schema_advertises_max_shouts(started_plugin):
-    tool = started_plugin.provides_tools()[0]
-    schema = tool.input_schema.to_json_schema()
-    assert schema["properties"]["shouts"]["maximum"] == 3
-    assert schema["required"] == ["name"]
+def test_reachable_wraps_solve(fake_engine):
+    fake_engine.solve_result = {
+        "reached": True,
+        "input": {"source": "stdin", "bytes_len": 3, "hex": "414243", "ascii": "ABC"},
+        "found_address": "0x401000", "stats": {"steps": 3, "seconds": 0.1},
+    }
+    out = AngrReachable(ctx(fake_engine)).execute({"binary": "b", "target": "0x401000"})
+    assert "REACHABLE" in out
+    assert fake_engine.solve_calls[-1].find == ["0x401000"]

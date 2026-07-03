@@ -19,7 +19,6 @@ from typing import Any
 
 import pytest
 
-
 # ── Stub bus ──────────────────────────────────────────────────────────────
 # The real arc EventBus has many concerns (dispatch, ordering, failure
 # isolation). For unit tests we only need to capture what was emitted.
@@ -55,6 +54,36 @@ class StubBuildContext:
     config_snapshot_yaml: str | None = None
     user_gate: Any = None
     bus: Any = None
+
+
+# ── Fake engine ────────────────────────────────────────────────────────────
+# Stands in for AngrEngine so tools/plugin test without angr or a real binary.
+# Records calls and returns canned describe/solve results.
+
+class FakeEngine:
+    def __init__(self) -> None:
+        self.describe_result: dict = {}
+        self.solve_result: dict = {}
+        self.describe_calls: list[tuple] = []
+        self.solve_calls: list = []
+        self.raise_exc: Exception | None = None
+
+    def describe(self, binary: str, base_addr):
+        self.describe_calls.append((binary, base_addr))
+        if self.raise_exc:
+            raise self.raise_exc
+        return self.describe_result
+
+    def solve(self, req):
+        self.solve_calls.append(req)
+        if self.raise_exc:
+            raise self.raise_exc
+        return self.solve_result
+
+
+@pytest.fixture
+def fake_engine() -> FakeEngine:
+    return FakeEngine()
 
 
 @pytest.fixture
