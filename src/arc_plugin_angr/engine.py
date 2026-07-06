@@ -78,7 +78,9 @@ class AngrEngine:
                 auto_load_libs=False,  # use SimProcedures, don't load real libs
             )
         except Exception as exc:  # noqa: BLE001
-            raise EngineError(f"angr could not load {binary!r}: {exc}") from exc
+            # Don't leak raw CLE/loader internals to the model — just the class.
+            raise EngineError(
+                f"angr could not load {binary!r} ({type(exc).__name__})") from exc
         self._cache[key] = proj
         return proj
 
